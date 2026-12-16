@@ -2773,7 +2773,7 @@ heatEstimate();
 $('#showH').addEventListener('change', () => { if (heatEnt) heatEnt.show = $('#showH').checked; });
 
 /* ===== layout: tabs, summary bar, map layers, phone bottom sheet ===== */
-const APP_VERSION = '2026-11-28 10:30';
+const APP_VERSION = '2026-12-16 18:57';
 // cache-busting query for server files; blob: URLs (embedded / generated sites) must not get one
 function bust(u) { return String(u).startsWith('blob:') ? u : u + '?v=' + encodeURIComponent(APP_VERSION); }
 document.querySelectorAll('.appver').forEach(el => { el.textContent = '版本 ' + APP_VERSION; });
