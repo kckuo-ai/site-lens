@@ -4,6 +4,7 @@ import { initSitegen } from './sitegen-ui.js';
 import { loadSiteCatalog, loadSiteDefinition, createCustomSiteSpec, saveCustomSite, deleteCustomSite, buildProjectBundle, importProjectBundle } from './site-manager.js';
 import { NRB, BANDS, RSRP_LV, SINR_LV, rsrpLv, fmt, wrap180, sectorAz, patt, ruPatt, polyArea, autoMat as autoMatProfile } from './rf.js';
 import { escHtml, initI18n } from './i18n.js';
+import { parseOverpassBody, fetchOSMMapApi } from './osm.js';
 window.RT = RT;
 
 /* ===== Sites (loaded from sites/index.json + local IndexedDB custom projects) ===== */
@@ -260,21 +261,31 @@ async function fetchOSM() {
   const pts = [SITE.bs, ...ORIG_UES, ...V2.rows.map(r => ({ lat: r[1], lon: r[2] }))];
   if (SITE.area) { const a = SITE.area, dl = a.r / 111320, dn = a.r / (111320 * Math.cos(a.lat * Math.PI / 180)); pts.push({ lat: a.lat - dl, lon: a.lon - dn }, { lat: a.lat + dl, lon: a.lon + dn }); }
   const mlat = 150 / 111320, mlon = 150 / (111320 * Math.cos(SITE.bs.lat * Math.PI / 180));
-  const bb = [Math.min(...pts.map(p => p.lat)) - mlat, Math.min(...pts.map(p => p.lon)) - mlon, Math.max(...pts.map(p => p.lat)) + mlat, Math.max(...pts.map(p => p.lon)) + mlon].map(v => v.toFixed(5)).join(',');
-  const q = `[out:json][timeout:25];(way["building"](${bb});relation["building"](${bb}););out tags geom;`;
+  const bounds = [Math.min(...pts.map(p => p.lat)) - mlat, Math.min(...pts.map(p => p.lon)) - mlon, Math.max(...pts.map(p => p.lat)) + mlat, Math.max(...pts.map(p => p.lon)) + mlon];
+  const bb = bounds.map(v => v.toFixed(5)).join(',');
+  const q = `[out:json][timeout:15];(way["building"](${bb});relation["building"](${bb}););out tags geom;`;
   const cached = await idbGetWithMigration(SK('OSM'));
   st.osmNote = '';
   if (cached && cached.q === q && Date.now() - cached.t < 7 * 864e5) return cached.data;
-  const eps = ['https://overpass-api.de/api/interpreter', 'https://overpass.private.coffee/api/interpreter', 'https://overpass.kumi.systems/api/interpreter'];
+  const eps = ['https://overpass-api.de/api/interpreter', 'https://overpass.private.coffee/api/interpreter'];
   let lastErr;
   for (const ep of eps) {
+    const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 18000);
+    const host = new URL(ep).hostname;
+    try {
+      status(`從 OpenStreetMap 抓取建築（${host}）…`);
+      const res = await fetch(ep, { method: 'POST', body: 'data=' + encodeURIComponent(q), headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, signal: ctl.signal });
+      if (!res.ok) throw new Error(host + ' 回應 ' + res.status);
+      const data = parseOverpassBody(await res.text(), host);
+      await idbSet(SK('OSM'), { q, t: Date.now(), data });
+      return data;
+    } catch (e) { lastErr = e; } finally { clearTimeout(timer); }
+  }
+  {
     const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 25000);
     try {
-      status(`從 OpenStreetMap 抓取建築（${new URL(ep).hostname}）…`);
-      const res = await fetch(ep, { method: 'POST', body: 'data=' + encodeURIComponent(q), headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, signal: ctl.signal });
-      if (!res.ok) throw new Error(new URL(ep).hostname + ' 回應 ' + res.status);
-      const data = await res.json();
-      if (!data.elements || !data.elements.length) throw new Error(new URL(ep).hostname + ' 回傳空資料');
+      status('從 OpenStreetMap 抓取建築（api.openstreetmap.org）…');
+      const data = await fetchOSMMapApi(bounds, { signal: ctl.signal });
       await idbSet(SK('OSM'), { q, t: Date.now(), data });
       return data;
     } catch (e) { lastErr = e; } finally { clearTimeout(timer); }
@@ -2383,7 +2394,7 @@ $('#go').onclick = async () => {
     }
     await ensureLidar();
     await ensureCanopy();
-    if (!st.osm.length) throw new Error('這個範圍內 OSM 沒有建築資料');
+    if (!st.osm.length) st.osmNote = (st.osmNote ? st.osmNote + '\n' : '') + '這個範圍內 OpenStreetMap 沒有建築資料，改以地形與自由空間計算（可按「新增建築」手動繪製）。';
     status('計算射線…');
     await new Promise(r => setTimeout(r, 30));
     const t0 = performance.now();

@@ -72,6 +72,7 @@ const EN_RX = [
   [/^已從電子地圖描出 (\d+) 棟建築（地圖上用橘色表示「高度來源」），高度先用預設 ([\d.]+) m；點建築可逐棟改高度。重新描會取代這一批。$/, 'Traced $1 buildings from the e-map (orange under "height source"); they use the default height of $2 m for now; click a building to change it. Tracing again replaces this batch.'],
   [/^從電子地圖描出 (\d+) 棟建築（排除已在 OSM 裡的），耗時 ([\d.]+) 秒。高度先用預設值，點建築可修改。$/, 'Traced $1 buildings from the e-map (excluding those already in OSM) in $2 s. They use the default height; click a building to change it.'],
   [/^描建築失敗：/, 'Building tracing failed: '],
+  [/^這個範圍內 OpenStreetMap 沒有建築資料，改以地形與自由空間計算（可按「新增建築」手動繪製）。$/, 'No OpenStreetMap buildings in this area; computing with terrain and free space only (use "Add building" to draw manually).'],
   [/^只看 (\S+)（Cell-(\d+)，([\d.]+)°）$/, (m, a, b, c) => `Only ${a} (Cell-${b}, ${c}°)`],
   [/^RU 布點：(.+)。$/, (m, a) => `RU layout: ${a.replace('高雄仁愛之家 RU 建議布點 v2', 'Kaohsiung Ren-Ai Home RU plan v2')}.`],
   [/^(\d+)個 · (\d+) 個 Cell$/, (m, a, b) => `${a} · ${b} cells`],
