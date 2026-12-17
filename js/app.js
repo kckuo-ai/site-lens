@@ -746,7 +746,8 @@ function openBSheet(i) {
   const b = st.osm[i], L = st.list[i];
   $('#bhTitle').textContent = (i === bsBuilding ? 'BS 所在建築' : '建築') + (b.name ? '：' + b.name : '');
   const raw = b.src === 'nlsc3d' ? `建物高 ${escHtml(b.tagH || '—')} m，樓層 ${escHtml(b.levels || '—')}${b.str && b.str !== 'NA' ? '，構造 ' + escHtml(b.str) : ''}${b.mdate ? '，' + escHtml(b.mdate) + ' 版' : ''}` : [b.tagH && 'height=' + escHtml(b.tagH), b.levels && 'building:levels=' + escHtml(b.levels)].filter(Boolean).join('，') || '沒有高度相關標籤';
-  $('#bhInfo').innerHTML = `${b.src === 'drawn' ? '你新增的建築' : b.src === 'traced' ? '電子地圖描出 ' + escHtml(b.id) : b.src === 'nlsc3d' ? '國土測繪中心三維建物 ' + escHtml(String(b.id).slice(7)) : 'OSM ' + escHtml(b.id)}<br>目前 ${fmt(L.h)} m · 來源：${HSRC[L.src].t}<br>原始標籤：${raw}`;
+  const elevLine = terrOn() && demFresh() ? `<br>地面海拔 ${fmt(st.dem.E0 + (L.y0 || 0), 1)} m · 屋頂海拔 ${fmt(st.dem.E0 + (L.y0 || 0) + L.h, 1)} m` : '';
+  $('#bhInfo').innerHTML = `${b.src === 'drawn' ? '你新增的建築' : b.src === 'traced' ? '電子地圖描出 ' + escHtml(b.id) : b.src === 'nlsc3d' ? '國土測繪中心三維建物 ' + escHtml(String(b.id).slice(7)) : 'OSM ' + escHtml(b.id)}<br>目前 ${fmt(L.h)} m · 來源：${HSRC[L.src].t}${elevLine}<br>原始標籤：${raw}`;
   $('#bhIn').value = L.h.toFixed(1);
   const fG = opts().fHz / 1e9;
   $('#bhMat').innerHTML = `<option value="auto">材料：自動（${MATS[L.matAuto].t}）</option>` + Object.entries(MATS).map(([k, m]) => `<option value="${k}">材料：${m.t}（牆 ${fmt(RT.wallLoss(k, fG))} dB）</option>`).join('');
@@ -1110,7 +1111,7 @@ function refresh(rebuild) {
   if (typeof heatRender === 'function') heatRender();
 }
 let toastT;
-function toast(html) { const t = $('#toast'); t.innerHTML = html; t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => t.hidden = true, 3500); }
+function toast(html, ms = 3500) { const t = $('#toast'); t.innerHTML = html; t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => t.hidden = true, ms); }
 function snapshot() { return SITE.ues.map((u, i) => { const lk = link(traceUE(i)); return { key: u.lat + ',' + u.lon, v: lk ? { RSRP: lk.rsrp, SINR: lk.hasI ? lk.sinr : null, SNR: lk.snr } : null }; }); }
 function reportDelta() {
   const now = snapshot(), last = st.snap, sel = st.sel; st.snap = now;
@@ -1858,6 +1859,13 @@ function ttTile(x, y) {
   ttCache.set(k, p); return p;
 }
 const llToPx = (lon, lat) => { const n = 256 * 2 ** TT_Z; return [(lon + 180) / 360 * n, (1 - Math.asinh(Math.tan(lat * Math.PI / 180)) / Math.PI) / 2 * n]; };
+async function sampleElevASL(lon, lat) {
+  const [px, py] = llToPx(lon, lat), fx = px - 0.5, fy = py - 0.5;
+  const i = Math.floor(fx), j = Math.floor(fy), u = fx - i, v = fy - j;
+  const get = async (gx, gy) => (await ttTile(Math.floor(gx / 256), Math.floor(gy / 256)))[(gy & 255) * 256 + (gx & 255)];
+  const [e00, e10, e01, e11] = await Promise.all([get(i, j), get(i + 1, j), get(i, j + 1), get(i + 1, j + 1)]);
+  return (e00 * (1 - u) + e10 * u) * (1 - v) + (e01 * (1 - u) + e11 * u) * v;
+}
 async function loadDEM() {
   const { r } = centerAndRadius(), R = Math.min(2500, r + 400), step = 10, n = Math.ceil(R / step), N = 2 * n + 1;
   const lat0 = SITE.bs.lat, lon0 = SITE.bs.lon, mLat = 111320, mLon = 111320 * Math.cos(lat0 * Math.PI / 180);
@@ -2447,7 +2455,7 @@ async function createViewer(mode, key) {
     if (p && p.id && p.id.ruIndex != null) { startRUPick(p.id.ruIndex); return; }
     if (p && p.id && p.id.bIndex != null && st.list) { openBSheet(p.id.bIndex); return; }
     $('#bsheet').hidden = true; st.bEdit = null;
-    if (p && p.id && p.id.isHeat) heatPick(m.position);
+    inspectMapPoint(m.position, !!(p && p.id && p.id.isHeat));
   }, Cesium.ScreenSpaceEventType.LEFT_CLICK);
   let lastPickHover = 0;
   handler.setInputAction(m => {
@@ -2846,6 +2854,66 @@ function heatPick(pos) {
   toast(`距基站 ${fmt(Math.hypot(q.x, q.y), 0)} m：RSRP <b>${fmt(v.rsrp)}</b> dBm（${lv[1]}）· ${v.omni ? 'SNR' : 'SINR'} <b>${fmt(v.sinr)}</b> dB${v.omni ? '' : ' · S' + (v.k + 1)}`);
   return true;
 }
+let inspectTok = 0;
+async function inspectMapPoint(pos, isHeat) {
+  const v = st.viewer; if (!v) return;
+  let c; try { c = v.scene.pickPosition(pos); } catch (e) {}
+  if (!c) c = v.camera.pickEllipsoid(pos);
+  if (!c) return;
+  const g = Cesium.Cartographic.fromCartesian(c);
+  const lat = Cesium.Math.toDegrees(g.latitude), lon = Cesium.Math.toDegrees(g.longitude);
+  const [x, z] = toLocal(lon, lat);
+  const dist = Math.hypot(x, z), az = (Math.atan2(x, z) * 180 / Math.PI + 360) % 360;
+  // show a small pin at the clicked spot
+  if (st.pinEnt) v.entities.remove(st.pinEnt);
+  st.pinEnt = v.entities.add({ position: c, point: { pixelSize: 9, color: Cesium.Color.fromCssColorString('#38bdf8'), outlineColor: Cesium.Color.WHITE, outlineWidth: 2, disableDepthTestDistance: Number.POSITIVE_INFINITY } });
+  // optional canopy height
+  let canH = 0;
+  const cg = canopyGrid();
+  if (cg) {
+    const ci = Math.round((x - cg.x0) / cg.step), cj = Math.round((z - cg.z0) / cg.step);
+    if (ci >= 0 && cj >= 0 && ci < cg.nx && cj < cg.nz) canH = cg.h[cj * cg.nx + ci] || 0;
+  }
+  // optional heatmap signal at this point
+  let heatHtml = '';
+  const H = st.heat;
+  if (H && st.heatVals && (isHeat || ($('#showH') && $('#showH').checked))) {
+    const q = Cesium.Matrix4.multiplyByPoint(Cesium.Matrix4.inverseTransformation(Mdisp, new Cesium.Matrix4()), c, new Cesium.Cartesian3());
+    const hi = Math.round(q.x / H.step) + H.n, hj = H.n - Math.round(q.y / H.step);
+    if (hi >= 0 && hj >= 0 && hi < H.N && hj < H.N) {
+      const m = H.idx[hj * H.N + hi];
+      if (m >= 0) {
+        const hv = st.heatVals[m];
+        if (!hv) heatHtml = '<br>模型找不到路徑';
+        else { const lv = rsrpLv(hv.rsrp); heatHtml = `<br>RSRP <b>${fmt(hv.rsrp)}</b> dBm（${lv[1]}）· ${hv.omni ? 'SNR' : 'SINR'} <b>${fmt(hv.sinr)}</b> dB${hv.omni ? '' : ' · S' + (hv.k + 1)}`; }
+      }
+    }
+  }
+  const render = (gASL, relH) => {
+    const elev = Number.isFinite(gASL)
+      ? `地面海拔 <b>${fmt(gASL, 1)} m</b>` + (relH != null ? `（相對基站 ${relH >= 0 ? '+' : ''}${fmt(relH, 1)} m）` : '')
+      : '高程讀取中…';
+    const canTxt = canH > 0 ? ` · 樹冠 ${fmt(canH, 1)} m` : '';
+    toast(`${elev} · 距基站 ${fmt(dist, 0)} m（方位 ${Math.round(az)}°）${canTxt}${heatHtml}<br><span style="opacity:.8">${lat.toFixed(6)}, ${lon.toFixed(6)}</span>`, 6500);
+  };
+  const d = demFresh() ? st.dem : null;
+  const inDem = d && x >= d.x0 && x <= d.x0 + (d.nx - 1) * d.step && z >= d.z0 && z <= d.z0 + (d.nz - 1) * d.step;
+  if (inDem) {
+    const rel = RT.ground(x, z);
+    render(d.E0 + rel, rel);
+    return;
+  }
+  const tok = ++inspectTok;
+  render(NaN, null);
+  try {
+    const e = await sampleElevASL(lon, lat);
+    if (tok !== inspectTok) return;
+    render(e, d ? e - d.E0 : null);
+  } catch (err) {
+    if (tok !== inspectTok) return;
+    toast(`距基站 ${fmt(dist, 0)} m（方位 ${Math.round(az)}°）${canH > 0 ? ` · 樹冠 ${fmt(canH, 1)} m` : ''}${heatHtml}<br><span style="opacity:.8">${lat.toFixed(6)}, ${lon.toFixed(6)}</span>`, 6500);
+  }
+}
 $('#hRun').addEventListener('click', () => runHeat().catch(e => { console.error(e); heatRunTok = 0; $('#hRun').textContent = '計算熱力圖'; status('熱力圖計算失敗：' + e.message, true); }));
 $('#hClear').addEventListener('click', () => { st.heat = null; st.heatVals = null; heatRender(); });
 ['#hMetric', '#hOp', '#hStyle'].forEach(sel => $(sel).addEventListener('input', () => heatRender()));
@@ -2894,7 +2962,7 @@ heatEstimate();
 $('#showH').addEventListener('change', () => { if (heatEnt) heatEnt.show = $('#showH').checked; });
 
 /* ===== layout: tabs, summary bar, map layers, phone bottom sheet ===== */
-const APP_VERSION = '2026-12-17 08:25';
+const APP_VERSION = '2026-12-17 12:55';
 // cache-busting query for server files; blob: URLs (embedded / generated sites) must not get one
 function bust(u) { return String(u).startsWith('blob:') ? u : u + '?v=' + encodeURIComponent(APP_VERSION); }
 document.querySelectorAll('.appver').forEach(el => { el.textContent = '版本 ' + APP_VERSION; });
