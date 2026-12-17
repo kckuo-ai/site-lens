@@ -6,7 +6,7 @@
 <title>SiteLens</title>
 <script src="https://cdn.jsdelivr.net/npm/cesium@1.115.0/Build/Cesium/Cesium.js"></script>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/cesium@1.115.0/Build/Cesium/Widgets/widgets.css">
-<link rel="stylesheet" href="css/app.css?v=20261216-1904">
+<link rel="stylesheet" href="css/app.css?v=20261217-0825">
 </head>
 <body>
 <div id="toast" hidden></div>
@@ -66,11 +66,13 @@
         <label class="chk"><input type="checkbox" id="ghost" checked>顯示被擋住的射線段</label>
         <label class="chk"><input type="checkbox" id="showM" checked>在地圖上顯示實測點</label>
         <label class="chk"><input type="checkbox" id="showH" checked>顯示覆蓋熱力圖</label>
+        <label class="chk"><input type="checkbox" id="showElev">顯示地形高度（海拔與等高線）</label>
         <label class="chk" id="showCWrap" hidden><input type="checkbox" id="showC">顯示樹冠（光達）</label>
         <label class="chk"><input type="checkbox" id="showU" checked>顯示 UE</label>
         <label class="chk"><input type="checkbox" id="showR" checked>顯示射線</label>
         <button type="button" id="heatOnly">只看熱力圖</button>
       </div>
+      <div id="elevLegend"></div>
       <div id="hLegend"></div>
       <div id="mlegendBody"></div>
     </div>
@@ -168,6 +170,7 @@
         <label class="f">天線高於樓頂 (m)<input type="number" id="mast" value="3" step="0.5"></label>
         <label class="f">BS 所在建築高度 (m)<input type="number" id="bsH" step="0.5"></label>
       </div>
+      <p class="sub" id="bsElev" style="margin-top:6px"></p>
       <div class="tools" style="margin-top:10px"><button type="button" id="siteReset">清除本機設定，回到預設</button></div>
       <p class="sub" id="siteResetNote" style="margin-top:4px">清除這個站點存在這個瀏覽器的調整：RU 位置／方位角／下傾／開關、UE 位置、基站位置、建築高度與材料、描出的建築、校準與額外損耗。OSM 建築快取保留。清除後重新載入頁面。</p>
     </section>
@@ -502,6 +505,6 @@
   </aside>
 </div>
 
-<script type="module" src="js/app.js?v=20261216-1904"></script>
+<script type="module" src="js/app.js?v=20261217-0825"></script>
 </body>
 </html>

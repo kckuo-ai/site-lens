@@ -639,7 +639,7 @@ function ramp(t) { t = Math.max(0, Math.min(1, t)); const a = t < .5 ? 0 : 1, k 
 /* ===== drawing ===== */
 // RU + antenna marker: same triangle as the BS, white fill so the billboard color tints it (cell / RU colour); the black edge stays black.
 const RU_ICON = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="48" height="44" viewBox="0 0 48 44"><path d="M24 4 L44 40 L4 40 Z" fill="#fff" stroke="#000" stroke-width="5" stroke-linejoin="round"/></svg>');
-let drawDS, raysDS, bldDS, siteDS, drawn = [];
+let drawDS, raysDS, bldDS, siteDS, elevDS, drawn = [];
 function drawSite() {
   siteDS.entities.removeAll();
   const tx = txPos(), a = antCfg(), multi = isMulti();
@@ -1752,7 +1752,7 @@ $('#tbl').addEventListener('click', e => {
   if (tr.dataset.u != null) { st.sel = +tr.dataset.u; refresh(false); return; }
   const i = +tr.dataset.i; st.hi = st.hi === i ? null : i; highlight(st.hi);
 });
-['#fMHz', '#mast'].forEach(s => $(s).addEventListener('change', () => { st.cache = {}; refresh(false); }));
+['#fMHz', '#mast'].forEach(s => $(s).addEventListener('change', () => { st.cache = {}; if (st.osm && st.viewer) refresh(false); syncBSElev(); }));
 // ss-PBCH-BlockPower is the SSS EPRE per subcarrier at the antenna connector; with SSB and PDSCH at the same EPRE,
 // per-port output power = EPRE + 10·log10(number of subcarriers in the carrier)
 // Wipe this site's per-browser edits (two presses, no modal dialog) and reload with the site defaults
@@ -1780,8 +1780,9 @@ $('#diffOn').addEventListener('change', () => { st.cache = {}; if (st.osm && st.
 $('#defH').addEventListener('change', () => refresh(true));
 $('#bsH').addEventListener('change', () => {
   const v = +$('#bsH').value;
-  if (!st.osm || bsBuilding < 0 || !(v > 0)) return;
-  st.hOv[st.osm[bsBuilding].id] = v; saveOv(); refresh(true);
+  if (st.osm && bsBuilding >= 0 && v > 0) { st.hOv[st.osm[bsBuilding].id] = v; saveOv(); refresh(true); }
+  else if (st.osm && st.viewer) { st.cache = {}; refresh(false); }
+  syncBSElev();
 });
 $('#h0').addEventListener('change', () => { st.h0 = +$('#h0').value; applyTerrainDisplay(); refresh(false); });
 $('#showB').addEventListener('change', () => { if (st.osm) drawBuildings(); });
@@ -1895,12 +1896,67 @@ async function ensureDEM() {
 }
 function syncTerrNote() {
   const el = $('#terrNote'); el.className = 'sub';
-  if (!terrOn()) { el.textContent = '地形關閉：地面視為水平面。'; return; }
-  if (st.demErr) { el.className = 'sub flag'; el.textContent = `地形高程載入失敗（${st.demErr}），目前地面視為水平面。`; return; }
-  if (!demFresh()) { el.textContent = '載入地圖時會一起抓地形高程（AWS Terrain Tiles，資料解析度約 30 m）。'; return; }
+  if (!terrOn()) { el.textContent = '地形關閉：地面視為水平面。'; syncBSElev(); return; }
+  if (st.demErr) { el.className = 'sub flag'; el.textContent = `地形高程載入失敗（${st.demErr}），目前地面視為水平面。`; syncBSElev(); return; }
+  if (!demFresh()) { el.textContent = '載入地圖時會一起抓地形高程（AWS Terrain Tiles，資料解析度約 30 m）。'; syncBSElev(); return; }
   const d = st.dem;
   el.textContent = `地形：BS 地面海拔約 ${fmt(d.E0, 0)} m；半徑 ${Math.round(d.rr)} m 內相對 BS 地面 ${fmt(d.lo, 0)} 到 +${fmt(d.hi, 0)} m，高差 ${fmt(d.relief, 0)} m` +
     (d.relief < 5 ? '，接近平坦，影響很小。' : d.relief < 15 ? '，有些起伏，對遠處或低處的 UE 有影響。' : '，起伏明顯，地形遮擋會影響結果。');
+  syncBSElev();
+}
+// terrain elevation hypsometric tint + contour overlay draped on the globe
+const ELEV_STOPS = [[0, 46, 125, 50], [0.22, 124, 179, 66], [0.45, 230, 194, 76], [0.68, 217, 122, 56], [0.86, 168, 74, 42], [1, 232, 228, 220]];
+function elevRGB(t) {
+  t = Math.max(0, Math.min(1, t));
+  for (let k = 1; k < ELEV_STOPS.length; k++) {
+    const a = ELEV_STOPS[k - 1], b = ELEV_STOPS[k];
+    if (t <= b[0]) {
+      const f = (t - a[0]) / (b[0] - a[0]);
+      return [Math.round(a[1] + (b[1] - a[1]) * f), Math.round(a[2] + (b[2] - a[2]) * f), Math.round(a[3] + (b[3] - a[3]) * f)];
+    }
+  }
+  return [232, 228, 220];
+}
+function drawElevLayer() {
+  const leg = $('#elevLegend');
+  if (!elevDS) return;
+  elevDS.entities.removeAll();
+  const show = $('#showElev') && $('#showElev').checked;
+  if (!show || !demFresh()) { if (leg) leg.innerHTML = ''; return; }
+  const d = st.dem, N = d.nx, H = d.h;
+  let eMin = Infinity, eMax = -Infinity;
+  for (let k = 0; k < H.length; k++) { const e = d.E0 + H[k]; if (e < eMin) eMin = e; if (e > eMax) eMax = e; }
+  const span = Math.max(1, eMax - eMin);
+  const cStep = span <= 30 ? 2 : span <= 80 ? 5 : span <= 200 ? 10 : span <= 500 ? 20 : 50;
+  const cMajor = cStep * 5;
+  const cv = document.createElement('canvas'); cv.width = N; cv.height = N;
+  const cx = cv.getContext('2d'), img = cx.createImageData(N, N), data = img.data;
+  for (let row = 0; row < N; row++) {
+    const j = N - 1 - row;
+    for (let col = 0; col < N; col++) {
+      const e = d.E0 + H[j * N + col];
+      const eR = col + 1 < N ? d.E0 + H[j * N + col + 1] : e;
+      const eD = j > 0 ? d.E0 + H[(j - 1) * N + col] : e;
+      const major = Math.floor(e / cMajor) !== Math.floor(eR / cMajor) || Math.floor(e / cMajor) !== Math.floor(eD / cMajor);
+      const minor = !major && (Math.floor(e / cStep) !== Math.floor(eR / cStep) || Math.floor(e / cStep) !== Math.floor(eD / cStep));
+      let [r, g, b] = elevRGB((e - eMin) / span), a = 148;
+      if (major) { r = Math.round(r * 0.3); g = Math.round(g * 0.3); b = Math.round(b * 0.3); a = 220; }
+      else if (minor) { r = Math.round(r * 0.58); g = Math.round(g * 0.58); b = Math.round(b * 0.58); a = 185; }
+      const p = (row * N + col) * 4;
+      data[p] = r; data[p + 1] = g; data[p + 2] = b; data[p + 3] = a;
+    }
+  }
+  cx.putImageData(img, 0, 0);
+  const E = (N - 1) * 0.5 * d.step;
+  const sw = Cesium.Cartographic.fromCartesian(toWorld([-E, 0, -E])), ne = Cesium.Cartographic.fromCartesian(toWorld([E, 0, E]));
+  const coords = Cesium.Rectangle.fromRadians(sw.longitude, sw.latitude, ne.longitude, ne.latitude);
+  elevDS.entities.add({ rectangle: { coordinates: coords, height: st.terrShown ? undefined : (st.h0 || 0) + 0.2, material: new Cesium.ImageMaterialProperty({ image: cv, transparent: true }) } });
+  if (leg) {
+    const grad = ELEV_STOPS.map(s => `rgb(${s[1]},${s[2]},${s[3]}) ${Math.round(s[0] * 100)}%`).join(',');
+    leg.innerHTML = `<div style="margin-top:8px"><div class="sub" style="margin:0 0 4px">地形海拔 (m ASL) · 等高線 ${cStep} m</div>` +
+      `<div style="height:10px;border-radius:4px;background:linear-gradient(90deg,${grad})"></div>` +
+      `<div style="display:flex;justify-content:space-between;font-size:11px;opacity:.85;margin-top:2px"><span>${fmt(eMin, 0)} m</span><span>${fmt((eMin + eMax) / 2, 0)} m</span><span>${fmt(eMax, 0)} m</span></div></div>`;
+  }
 }
 // show the same terrain on the globe (no key needed); heights in the display frame = h0 + ground
 function applyTerrainDisplay() {
@@ -1921,7 +1977,17 @@ function applyTerrainDisplay() {
     if (st.terrShown || !(v.terrainProvider instanceof Cesium.EllipsoidTerrainProvider)) v.terrainProvider = new Cesium.EllipsoidTerrainProvider();
     st.terrShown = false;
   }
+  drawElevLayer();
 }
+$('#showElev').addEventListener('change', async () => {
+  if ($('#showElev').checked && !demFresh() && st.viewer && st.osm) {
+    if (!terrOn()) $('#terrOn').checked = true;
+    await ensureDEM();
+    applyTerrainDisplay();
+    return;
+  }
+  drawElevLayer();
+});
 $('#terrOn').addEventListener('change', async () => {
   if (!st.viewer || !st.osm) { syncTerrNote(); return; }
   const hadHeat = !!st.heat;
@@ -1979,8 +2045,9 @@ $('#ptsSeg').addEventListener('click', e => {
 // setup groups: one-line summaries, collapsed by default on phones
 function syncSums() {
   const T = (id, t) => { const el = document.getElementById(id); if (el) el.textContent = t; };
-  const L = st.list && bsBuilding >= 0 ? st.list[bsBuilding] : null, roof = L ? L.h : (+$('#bsH').value || 0);
-  T('secSiteSum', `${SITE.name}${SITE.approx ? '（事前評估）' : ''} · ${SITE.bs.lat.toFixed(5)}, ${SITE.bs.lon.toFixed(5)} · 樓頂 ${fmt(roof)} m＋${fmt(+$('#mast').value || 0)} m`);
+  const bh = bsHeightInfo();
+  T('secSiteSum', `${SITE.name}${SITE.approx ? '（事前評估）' : ''} · ${SITE.bs.lat.toFixed(5)}, ${SITE.bs.lon.toFixed(5)} · 離地 ${fmt(bh.agl)} m` + (bh.gASL != null ? `（地面海拔 ${fmt(bh.gASL, 0)} m）` : ''));
+  syncBSElev();
   const noH = st.list ? st.list.filter(b => b.src === 'default').length : 0, nL = st.list ? st.list.filter(b => b.src === 'lidar').length : 0;
   T('secDataSum', (st.list ? `建築 ${st.list.length} 棟（${nL ? `光達 ${nL}、` : ''}${noH} 棟無高度）` : '建築：載入後顯示') + ' · ' +
     (!terrOn() ? '地形關閉' : demFresh() ? `地形高差 ${fmt(st.dem.relief, 0)} m` : st.demErr ? '地形載入失敗' : '地形：載入後顯示') + ' · ' +
@@ -2186,6 +2253,26 @@ function syncBand(fromUser) {
     (fOut ? '中心頻率不在此頻段內。' : edgeOut ? `通道 ${fmt(+$('#fMHz').value - half, 0)}–${fmt(+$('#fMHz').value + half, 0)} MHz 超出頻段邊界。` : '') +
     'RSRP／SINR 以下行功率計算，TDD 上下行時槽比例不影響這兩個值。';
 }
+function bsHeightInfo() {
+  const onB = !!(st.list && bsBuilding >= 0 && st.list[bsBuilding]);
+  const L = onB ? st.list[bsBuilding] : null;
+  const baseH = L ? (L.y0 || 0) + L.h : (+$('#bsH').value || 0);
+  const mast = +$('#mast').value || 0;
+  const agl = baseH + mast;
+  const gASL = terrOn() && demFresh() ? st.dem.E0 : null;
+  const antASL = gASL != null ? gASL + agl : null;
+  return { onB, baseH, mast, agl, gASL, antASL };
+}
+function syncBSElev() {
+  const el = $('#bsElev'); if (!el) return;
+  const h = bsHeightInfo(), bLbl = h.onB ? '建築' : '底座';
+  if (h.gASL != null) {
+    el.textContent = `地面海拔 ${fmt(h.gASL, 1)} m · 天線離地 ${fmt(h.agl, 1)} m（${bLbl} ${fmt(h.baseH, 1)} ＋ 桿 ${fmt(h.mast, 1)} m）· 天線海拔 ${fmt(h.antASL, 1)} m`;
+  } else {
+    el.textContent = `天線離地 ${fmt(h.agl, 1)} m（${bLbl} ${fmt(h.baseH, 1)} ＋ 桿 ${fmt(h.mast, 1)} m）` +
+      (terrOn() ? ' · 載入地圖後顯示地面與天線海拔。' : ' · 開啟地形高程可顯示海拔。');
+  }
+}
 function syncBSFields() {
   $('#bsLat').value = SITE.bs.lat.toFixed(7); $('#bsLon').value = SITE.bs.lon.toFixed(7);
   const moved = Math.abs(SITE.bs.lat - ORIG_BS.lat) > 1e-7 || Math.abs(SITE.bs.lon - ORIG_BS.lon) > 1e-7;
@@ -2193,6 +2280,7 @@ function syncBSFields() {
   $('#bsReset').disabled = !moved;
   $('#bsNote').textContent = (SITE.approx ? '這個站點的座標只是區域位置，不是實際基站位置：請在地圖上點選或輸入候選基站位置。' : '') +
     (moved ? `目前位置距原始座標 ${Math.round(Math.hypot(dE, dN))} m。` : '');
+  syncBSElev();
 }
 async function moveBS(lat, lon) {
   if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) { status('基站座標格式不對。', true); return; }
@@ -2205,7 +2293,14 @@ async function moveBS(lat, lon) {
   await ensureDEM();
   applyTerrainDisplay();
   refresh(true);
-  status(`基站移到 ${lat.toFixed(6)}, ${lon.toFixed(6)}。` + (bsBuilding < 0 ? `這個位置不在任何建築內，天線底座沿用「BS 所在建築高度」${fmt(+$('#bsH').value || 0)} m，請到參數確認。` : `所在建築高 ${fmt(st.list[bsBuilding].h)} m。`) + (hadHeat ? '熱力圖已清除，請重新計算。' : ''));
+  syncBSFields();
+  const h = bsHeightInfo();
+  const elevTxt = h.gASL != null
+    ? `地面海拔 ${fmt(h.gASL, 1)} m，天線離地 ${fmt(h.agl, 1)} m（天線海拔 ${fmt(h.antASL, 1)} m）。`
+    : `天線離地 ${fmt(h.agl, 1)} m。`;
+  status(`基站移到 ${lat.toFixed(6)}, ${lon.toFixed(6)}。` + elevTxt +
+    (bsBuilding < 0 ? `不在任何建築內（底座 ${fmt(+$('#bsH').value || 0, 1)} m ＋ 桿 ${fmt(h.mast, 1)} m）。` : `所在建築高 ${fmt(st.list[bsBuilding].h, 1)} m。`) +
+    (hadHeat ? '熱力圖已清除，請重新計算。' : ''));
 }
 (function initSite() {
   $('#siteSel').innerHTML = CATALOG.all.map(x => `<option value="${escHtml(x.id)}">${escHtml(x.name)}${x.custom ? '（本機專案）' : x.hasV2 ? '（含路測）' : x.approx ? '（事前評估）' : ''}</option>`).join('');
@@ -2337,10 +2432,12 @@ async function createViewer(mode, key) {
     st.tileset = tileset;
   }
   st.viewer = viewer; st.mode = mode;
+  elevDS = new Cesium.CustomDataSource('elev');
   raysDS = new Cesium.CustomDataSource('rays'); bldDS = new Cesium.CustomDataSource('osm'); siteDS = new Cesium.CustomDataSource('site');
   heatDS = new Cesium.CustomDataSource('heat'); heatEnt = null; drawDS = new Cesium.CustomDataSource('draw');
-  [heatDS, bldDS, raysDS, siteDS, drawDS].forEach(d => viewer.dataSources.add(d));
-  new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas).setInputAction(m => {
+  [elevDS, heatDS, bldDS, raysDS, siteDS, drawDS].forEach(d => viewer.dataSources.add(d));
+  const handler = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
+  handler.setInputAction(m => {
     if (st.draw) { addDrawPt(m.position); return; }
     if (st.picking != null) { pickUE(m.position); return; }
     const p = viewer.scene.pick(m.position);
@@ -2352,6 +2449,30 @@ async function createViewer(mode, key) {
     $('#bsheet').hidden = true; st.bEdit = null;
     if (p && p.id && p.id.isHeat) heatPick(m.position);
   }, Cesium.ScreenSpaceEventType.LEFT_CLICK);
+  let lastPickHover = 0;
+  handler.setInputAction(m => {
+    if (st.picking !== 'bs' || !st.viewer || !st.osm) return;
+    const now = performance.now(); if (now - lastPickHover < 60) return; lastPickHover = now;
+    let c;
+    try { c = viewer.scene.pickPosition(m.endPosition); } catch (e) {}
+    if (!c) c = viewer.camera.pickEllipsoid(m.endPosition);
+    if (!c) return;
+    const g = Cesium.Cartographic.fromCartesian(c);
+    const lat = Cesium.Math.toDegrees(g.latitude), lon = Cesium.Math.toDegrees(g.longitude);
+    const [x, z] = toLocal(lon, lat);
+    const bi = st.list ? RT.buildingAt(x, z) : -1;
+    const L = bi >= 0 ? st.list[RT.building(bi).src] : null;
+    const baseH = L ? L.h : (+$('#bsH').value || 0), mast = +$('#mast').value || 0, agl = baseH + mast;
+    const bLbl = L ? '建築' : '底座';
+    const d = terrOn() && demFresh() ? st.dem : null;
+    const inDem = d && x >= d.x0 && x <= d.x0 + (d.nx - 1) * d.step && z >= d.z0 && z <= d.z0 + (d.nz - 1) * d.step;
+    if (inDem) {
+      const gASL = d.E0 + RT.ground(x, z);
+      status(`點地圖選基站：${lat.toFixed(6)}, ${lon.toFixed(6)} · 地面海拔 ${fmt(gASL, 1)} m · 天線離地 ${fmt(agl, 1)} m（${bLbl} ${fmt(baseH, 1)} ＋ 桿 ${fmt(mast, 1)} m）· 天線海拔 ${fmt(gASL + agl, 1)} m`);
+    } else {
+      status(`點地圖選基站：${lat.toFixed(6)}, ${lon.toFixed(6)} · 天線離地 ${fmt(agl, 1)} m（${bLbl} ${fmt(baseH, 1)} ＋ 桿 ${fmt(mast, 1)} m）` + (d ? ' · 超出已載入地形範圍，點選後重抓海拔' : ''));
+    }
+  }, Cesium.ScreenSpaceEventType.MOUSE_MOVE);
   initFrames();
   ['mstatus', 'mapbar', 'layers'].forEach(id => viewer.container.appendChild(document.getElementById(id)));
   const c = centerAndRadius();
@@ -2773,7 +2894,7 @@ heatEstimate();
 $('#showH').addEventListener('change', () => { if (heatEnt) heatEnt.show = $('#showH').checked; });
 
 /* ===== layout: tabs, summary bar, map layers, phone bottom sheet ===== */
-const APP_VERSION = '2026-12-16 19:04';
+const APP_VERSION = '2026-12-17 08:25';
 // cache-busting query for server files; blob: URLs (embedded / generated sites) must not get one
 function bust(u) { return String(u).startsWith('blob:') ? u : u + '?v=' + encodeURIComponent(APP_VERSION); }
 document.querySelectorAll('.appver').forEach(el => { el.textContent = '版本 ' + APP_VERSION; });
